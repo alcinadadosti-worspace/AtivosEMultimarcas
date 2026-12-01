@@ -64,6 +64,10 @@ TIPO_VENDA = "Venda"
 SETORES_CANONICOS = {
     "BERÇÁRIO PALMEIRA 13706": "BERÇÁRIO FRANQUIA",
     "BERÇÁRIO PENEDO 13707": "BERÇÁRIO FRANQUIA",
+    # Bronze 5 (Rodrigo) foi renomeado no sistema no início do ciclo 16/2026
+    # (~03/11): Teotônio → Junqueiro. Planilhas antigas e as poucas vendas
+    # ainda com o nome velho entram no setor com o nome novo (o da meta).
+    "BRONZE 5 / CORURIPE / TEOTÔNIO /": "BRONZE 5 / CORURIPE / JUNQUEIRO /",
 }
 
 # Setores com destaque visual na aba de metas (nome já canônico, maiúsculas).
@@ -88,7 +92,7 @@ _DEFAULT_SLACK_USER_MAP = {
     "GESSICA": "U09G04R3CNP",
     "GESSYCA": "U08JJH9BWP5",    # Berçário Franquia — NÃO é a GESSICA acima
     "ANALUIZA": "U08ERHMN6F9",   # Platina / Penedo (ciclo 10)
-    "RODRIGO": "U0922F5KB7U",    # Bronze 5 / Coruripe / Teotônio (ciclo 14)
+    "RODRIGO": "U0922F5KB7U",    # Bronze 5 / Coruripe / Junqueiro (ex-Teotônio, ciclo 14)
     "MARILIA": "U0AKMRS669L",    # Bronze 2 / Todas as Cidades 13706 (ciclo 14)
 }
 
