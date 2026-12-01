@@ -5,6 +5,7 @@ This module handles cross-referencing sales with IAF product lists
 and calculating penetration metrics.
 """
 import sqlite3
+import unicodedata
 from typing import Any, Dict, List, Optional
 
 import polars as pl
@@ -128,71 +129,82 @@ def is_siage_hair_product(nome_produto: str) -> bool:
     return any(ind in nome_upper for ind in hair_indicators)
 
 
+def _sem_acento(texto: str) -> str:
+    """'MÁSCARA DE CÍLIOS' -> 'MASCARA DE CILIOS' (comparação sem acento)."""
+    return "".join(c for c in unicodedata.normalize("NFKD", texto) if not unicodedata.combining(c))
+
+
+# Exclusões — perfumaria, corpo, cabelo, acessórios, etc.
+# (comparadas SEM acento: 'COLONIA' já cobre 'COLÔNIA')
+_MAKEUP_EXCLUDE = [
+    'BODY SPRAY', 'BODY SPLASH', 'BODY MIST', 'BODY ', 'CORPORAL',
+    'CABELO', 'SHAMP', 'COND ', 'CONDICIONADOR', 'MASCARA CAPILAR',
+    'OLEO CAPILAR', 'LEAVE', 'CREME PENT', 'ALISA', 'CHANTILLY',
+    'DES COL', 'DESODORANTE COL', 'COLONIA',
+    'EAU DE PARFUM', 'EAU DE TOIL', 'EDP ', 'EDT ', ' EDP', ' EDT',
+    'PERFUM', 'SPLASH DREAM', 'PARFUMEE', 'CR DES HID',
+    'LOC HID', 'LOC DES', 'HIDRATANTE DESOD', 'CR HID CPO',
+    'SAB BARRA', 'SAB LIQ', 'SABONETE BARRA', 'SABONETE LIQ',
+    'SAB INT', 'PROTET',
+    'BATERIA', 'BATEDOR',  # falsos positivos de "BAT"
+    # Acessórios não contam como IAF make
+    'PINCEL', 'PINCEIS', 'ESPONJA', 'MALETA', 'CURVADOR', 'APONTADOR',
+    'NECESSAIRE', 'NECESS ', 'NECESSER', 'KIT MAQ',
+]
+
+# Indicadores de maquiagem — produto, abreviações, marcas-linha (sem acento)
+_MAKEUP_INDICATORS = [
+    # Batom (e variações)
+    'BATOM', 'BAT HID', 'BAT MATE', 'BAT LIQ', 'BAT CREM',
+    'BAT SEMIMATE', 'BAT SEMI MATE', 'MAK BAT', 'BATIOM',
+    'LIPSTICK', 'LIP TINT', 'LIP OIL', 'LIP GLOSS',
+    'LIP KIT', 'GLAM LIP', ' LIP ',
+    # Gloss / labiais (inclui abreviação 'GLOS' sem S e a linha Sweet Lab da QDB)
+    'GLOSS', 'GLOS ', 'LABIAL', 'SWEET LAB', 'MOCHI BLUR',
+    # Olhos ('CILIO' cobre "MÁSCARA DE CÍLIOS", "MASC CILIOS"...)
+    'SOMBRA', 'PALETA SOMBRA', 'PALETTE SOMBRA', 'PLT SOMBRA',
+    'RIMEL', 'MASCARA CILIOS', 'MASC CILIOS', 'CILIO', 'DELINEADOR',
+    'LAP OLHO', 'LAPIS OLHO', 'LAP SOBR', 'LAPIS SOBR',
+    # Boca
+    'LAP BOCA', 'LAPIS BOCA',
+    # Rosto / base
+    'BLUSH', 'BRONZER', 'ILUMINADOR', 'PRIMER', 'CORRETIVO',
+    'PO COMPACTO', 'PO COMP ', 'PO FACIAL',
+    'CONTORNO', 'BASE LIQ', 'BASE STICK',
+    'BASE PO', 'BASE EM PO', 'BASE FACIAL',
+    # Linhas/marcas de maquiagem
+    'MAKE B ', 'MAKEB ', 'MAKE B,', 'MAKE B.', 'EUD MAKE', 'EUD MAK', 'EUDORA MAKE',
+    'NIINA SECRETS GLOSS', 'NIINA SECRETS BAT', 'NIINA SECRETS LIP',
+    'NIINA SECRETS PALET', 'NIINA SECRETS SOMBRA',
+    # Linha Niina conta como IAF Make (Niina Secrets = maquiagem; Niina Skin também conta)
+    'NIINA',
+    'QDB BAT', 'QDB GLOSS', 'QDB SOMBRA', 'QDB DELIN',
+    'QDB BASE', 'QDB LAP', 'QDB BLUSH',
+    # Paletas multifuncionais (contêm sombra/blush/iluminador)
+    'PALETA MULTIF', 'PLT MULTIF',
+]
+
+_MAKEUP_EXCLUDE_N = tuple(_sem_acento(p) for p in _MAKEUP_EXCLUDE)
+_MAKEUP_INDICATORS_N = tuple(_sem_acento(p) for p in _MAKEUP_INDICATORS)
+
+
 def is_makeup_product(nome_produto: str) -> bool:
     """
     Check if a product is a makeup product that should be counted as IAF Make.
 
     Política: todo item de maquiagem é IAF make, mesmo que não esteja na
     lista oficial (Boti foi expandida).
+
+    A comparação ignora acentos: "MÁSCARA DE CÍLIOS" e "MASCARA DE CILIOS"
+    casam com o mesmo padrão (antes o "Í" fazia a máscara de cílios escapar).
     """
     if not nome_produto:
         return False
-    nome_upper = nome_produto.upper()
+    nome = _sem_acento(nome_produto.upper())
 
-    # Exclusões — perfumaria, corpo, cabelo, acessórios, etc.
-    exclude_patterns = [
-        'BODY SPRAY', 'BODY SPLASH', 'BODY MIST', 'BODY ', 'CORPORAL',
-        'CABELO', 'SHAMP', 'COND ', 'CONDICIONADOR', 'MASCARA CAPILAR',
-        'OLEO CAPILAR', 'LEAVE', 'CREME PENT', 'ALISA', 'CHANTILLY',
-        'DES COL', 'DESODORANTE COL', 'COLONIA', 'COLÔNIA',
-        'EAU DE PARFUM', 'EAU DE TOIL', 'EDP ', 'EDT ', ' EDP', ' EDT',
-        'PERFUM', 'SPLASH DREAM', 'PARFUMEE', 'CR DES HID',
-        'LOC HID', 'LOC DES', 'HIDRATANTE DESOD', 'CR HID CPO',
-        'SAB BARRA', 'SAB LIQ', 'SABONETE BARRA', 'SABONETE LÍQ',
-        'SAB ÍNT', 'SAB INT', 'PROTET',
-        'BATERIA', 'BATEDOR',  # falsos positivos de "BAT"
-        # Acessórios não contam como IAF make
-        'PINCEL', 'PINCEIS', 'PINCÉIS', 'ESPONJA', 'MALETA',
-        'NECESSAIRE', 'NECESS ', 'NECESSÉR', 'KIT MAQ',
-    ]
-    if any(excl in nome_upper for excl in exclude_patterns):
+    if any(excl in nome for excl in _MAKEUP_EXCLUDE_N):
         return False
-
-    # Indicadores de maquiagem — produto, abreviações, marcas-linha
-    makeup_indicators = [
-        # Batom (e variações)
-        'BATOM', 'BAT HID', 'BAT MATE', 'BAT LIQ', 'BAT CREM',
-        'BAT SEMIMATE', 'BAT SEMI MATE', 'MAK BAT', 'BATIOM',
-        'LIPSTICK', 'LIP TINT', 'LIP OIL', 'LIP GLOSS',
-        'LIP KIT', 'GLAM LIP', ' LIP ',
-        # Gloss / labiais (inclui abreviação 'GLOS' sem S e a linha Sweet Lab da QDB)
-        'GLOSS', 'GLOS ', 'LABIAL', 'SWEET LAB', 'MOCHI BLUR',
-        # Olhos
-        'SOMBRA', 'PALETA SOMBRA', 'PALETTE SOMBRA', 'PLT SOMBRA',
-        'RIMEL', 'RIMÉL', 'MÁSCARA CILIOS', 'MASCARA CILIOS',
-        'MÁSC CILIOS', 'MASC CILIOS', 'CILIO', 'DELINEADOR',
-        'LAP OLHO', 'LAPIS OLHO', 'LÁPIS OLHO',
-        'LAP SOBR', 'LAPIS SOBR', 'LÁPIS SOBR',
-        # Boca
-        'LAP BOCA', 'LAPIS BOCA', 'LÁPIS BOCA',
-        # Rosto / base
-        'BLUSH', 'BRONZER', 'ILUMINADOR', 'PRIMER', 'CORRETIVO',
-        'PO COMPACTO', 'PÓ COMPACTO', 'PO COMP ', 'PÓ COMP ', 'PO FACIAL', 'PÓ FACIAL',
-        'CONTORNO', 'BASE LIQ', 'BASE LÍQ', 'BASE STICK',
-        'BASE PO', 'BASE PÓ', 'BASE FACIAL',
-        # Linhas/marcas de maquiagem
-        'MAKE B ', 'MAKEB ', 'MAKE B,', 'EUD MAKE', 'EUD MAK',
-        'NIINA SECRETS GLOSS', 'NIINA SECRETS BAT', 'NIINA SECRETS LIP',
-        'NIINA SECRETS PALET', 'NIINA SECRETS SOMBRA',
-        # Linha Niina conta como IAF Make (Niina Secrets = maquiagem; Niina Skin também conta)
-        'NIINA',
-        'QDB BAT', 'QDB GLOSS', 'QDB SOMBRA', 'QDB DELIN',
-        'QDB BASE', 'QDB LAP', 'QDB BLUSH',
-        # Paletas multifuncionais (contêm sombra/blush/iluminador)
-        'PALETA MULTIF', 'PLT MULTIF',
-    ]
-
-    return any(ind in nome_upper for ind in makeup_indicators)
+    return any(ind in nome for ind in _MAKEUP_INDICATORS_N)
 
 
 def cruzar_vendas_com_iaf(
