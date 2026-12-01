@@ -5,8 +5,9 @@ This module handles reading, validating, and enriching sales data
 from uploaded spreadsheets.
 """
 import io
+import re
 import sqlite3
-from typing import Any, Dict, List, Optional, Callable
+from typing import Any, Dict, List, Optional, Callable, Tuple
 
 import polars as pl
 
@@ -116,13 +117,98 @@ def normalizar_data_iso(valor: Optional[str]) -> Optional[str]:
     return None
 
 
-def ler_planilha(file_bytes: bytes, filename: str) -> pl.DataFrame:
+def _contar_campos(linha: str, sep: str) -> int:
+    """
+    Nº de campos de uma linha CSV. Separador dentro de campo entre aspas não
+    conta (ex.: "COMBO SIAGE ... | SHAMPOO + CONDICIONADOR"), igual ao polars:
+    aspas só abrem um campo quando estão no início dele; "" é aspas escapadas.
+    """
+    if '"' not in linha:
+        return linha.count(sep) + 1
+    campos, em_aspas, inicio_campo = 1, False, True
+    i, n = 0, len(linha)
+    while i < n:
+        ch = linha[i]
+        if em_aspas:
+            if ch == '"':
+                if i + 1 < n and linha[i + 1] == '"':
+                    i += 1
+                else:
+                    em_aspas = False
+        elif ch == '"' and inicio_campo:
+            em_aspas = True
+        elif ch == sep:
+            campos += 1
+            inicio_campo = True
+            i += 1
+            continue
+        inicio_campo = False
+        i += 1
+    return campos
+
+
+# Uma linha física quebrada em mais pedaços que isso não é remontada (evita
+# que uma aspa perdida engula o resto do arquivo).
+_MAX_PEDACOS_POR_REGISTRO = 6
+
+
+def reparar_quebras_de_linha_csv(texto: str, sep: str) -> Tuple[str, int]:
+    """
+    Remonta registros que o exportador partiu com uma quebra de linha DENTRO
+    de um campo — ex.: "SIÀGE CONDICIONADOR GLOW EXPERT 200ml\\n|Venda|...".
+    Lida linha a linha, cada registro desses vira duas linhas pela metade, sem
+    Tipo, e a venda some das contas (ciclo 16/2026: 332 vendas perdidas).
+
+    Regra: enquanto o registro acumulado tem MENOS campos que o cabeçalho e
+    juntar a próxima linha física não passa do total, as duas são unidas com
+    um espaço. Não depende de CRLF x LF, então vale para qualquer exportação.
+    Arquivo bem formado (toda linha com o nº de campos do cabeçalho) sai igual.
+
+    Returns:
+        (texto reparado com '\\n' entre registros, nº de quebras removidas)
+    """
+    linhas = re.split(r"\r\n|\n|\r", texto)
+    if len(linhas) < 2:
+        return texto, 0
+    n = _contar_campos(linhas[0], sep)
+
+    saida = [linhas[0]]
+    buf: Optional[str] = None
+    buf_campos = 0
+    pedacos = 0
+    reparos = 0
+    for linha in linhas[1:]:
+        if buf is not None and buf_campos < n and pedacos < _MAX_PEDACOS_POR_REGISTRO:
+            candidato = buf + " " + linha
+            c = _contar_campos(candidato, sep)
+            if c <= n:
+                buf, buf_campos = candidato, c
+                pedacos += 1
+                reparos += 1
+                continue
+        # Linha em branco entre registros completos: descarta (o polars também pularia)
+        if not linha.strip() and (buf is None or buf_campos >= n):
+            continue
+        if buf is not None:
+            saida.append(buf)
+        buf, buf_campos, pedacos = linha, _contar_campos(linha, sep), 1
+    if buf is not None:
+        saida.append(buf)
+    return "\n".join(saida), reparos
+
+
+def ler_planilha(
+    file_bytes: bytes,
+    filename: str,
+    avisos: Optional[List[str]] = None,
+) -> pl.DataFrame:
     """
     Read a spreadsheet file (CSV or Excel) into a DataFrame.
 
     Args:
         file_bytes: File content as bytes
         filename: Original filename (for format detection)
+        avisos: se informado, recebe avisos de leitura (ex.: linhas reparadas)
 
     Returns:
         Polars DataFrame
@@ -135,49 +221,51 @@ def ler_planilha(file_bytes: bytes, filename: str) -> pl.DataFrame:
     if not is_csv:
         df = pl.read_excel(io.BytesIO(file_bytes), infer_schema_length=0)
     else:
-        # Try multiple encodings and separators for CSV
-        df = None
-        encodings = ['utf-8', 'utf-8-sig', 'latin-1', 'cp1252', 'iso-8859-1']
-        separators = [',', ';', '|', '\t']  # comma, semicolon, pipe, tab
-
-        # First, detect the separator by reading the first line
-        detected_separator = None
-        for encoding in encodings:
+        # Decodifica uma vez (utf-8-sig tira o BOM; latin-1 nunca falha)
+        texto = None
+        encoding_usado = None
+        for encoding in ['utf-8-sig', 'latin-1', 'cp1252', 'iso-8859-1']:
             try:
-                first_line = file_bytes.decode(encoding).split('\n')[0]
-                # Count occurrences of each separator
-                sep_counts = {sep: first_line.count(sep) for sep in separators}
-                # The separator with most occurrences is likely the correct one
-                detected_separator = max(sep_counts, key=sep_counts.get)
-                if sep_counts[detected_separator] > 0:
-                    break
-            except Exception:
+                texto = file_bytes.decode(encoding)
+                encoding_usado = encoding
+                break
+            except UnicodeDecodeError:
                 continue
+        if texto is None:
+            raise ValueError("Nao foi possivel ler o arquivo CSV. Verifique o formato do arquivo.")
 
-        # Try to read with detected separator first, then fallback to others
-        if detected_separator:
+        # Detecta o separador pelo cabeçalho; os demais ficam como fallback
+        separators = [',', ';', '|', '\t']  # comma, semicolon, pipe, tab
+        primeira_linha = re.split(r"\r\n|\n|\r", texto, maxsplit=1)[0]
+        sep_counts = {sep: primeira_linha.count(sep) for sep in separators}
+        detected_separator = max(sep_counts, key=sep_counts.get)
+        if sep_counts[detected_separator] > 0:
             separators = [detected_separator] + [s for s in separators if s != detected_separator]
 
-        for encoding in encodings:
-            for separator in separators:
-                try:
-                    df = pl.read_csv(
-                        io.BytesIO(file_bytes),
-                        encoding=encoding,
-                        separator=separator,
-                        infer_schema_length=0,
-                        ignore_errors=True
-                    )
-                    # Check if we got reasonable number of columns (more than 5)
-                    if len(df.columns) >= 5:
-                        print(f"[INFO] CSV lido com encoding={encoding}, separator='{separator}'")
-                        break
-                    else:
-                        df = None
-                except Exception:
-                    continue
-            if df is not None:
-                break
+        df = None
+        for separator in separators:
+            try:
+                texto_ok, reparos = reparar_quebras_de_linha_csv(texto, separator)
+                df = pl.read_csv(
+                    io.BytesIO(texto_ok.encode("utf-8")),
+                    encoding="utf8",
+                    separator=separator,
+                    infer_schema_length=0,
+                    ignore_errors=True
+                )
+                # Check if we got reasonable number of columns (more than 5)
+                if len(df.columns) >= 5:
+                    print(f"[INFO] CSV lido com encoding={encoding_usado}, separator='{separator}'")
+                    if reparos and avisos is not None:
+                        avisos.append(
+                            f"{reparos} quebra(s) de linha dentro de campos foram corrigidas "
+                            f"(linhas que o arquivo trouxe partidas ao meio)"
+                        )
+                    break
+                df = None
+            except Exception:
+                df = None
+                continue
 
         if df is None:
             raise ValueError("Nao foi possivel ler o arquivo CSV. Verifique o formato do arquivo.")
@@ -242,12 +330,33 @@ def processar_planilha_vendas(
     avisos = []
 
     # 1. READ FILE
-    df = ler_planilha(file_bytes, filename)
+    df = ler_planilha(file_bytes, filename, avisos)
+
+    # 1b. LIMPEZA DE TEXTO (CSV e Excel): quebra de linha/tab dentro de uma
+    # célula vira espaço e as pontas são aparadas. No Excel a linha não se
+    # parte, mas um "Venda\n" no Tipo tiraria a venda das contas e o nome do
+    # produto ficaria com a quebra.
+    df = df.with_columns([
+        pl.col(col).str.replace_all(r"[\r\n\t]+", " ").str.strip_chars()
+        for col, dtype in df.schema.items()
+        if dtype == pl.String
+    ])
 
     # 2. VALIDATE REQUIRED COLUMNS
     colunas_faltando = validar_colunas(df)
     if colunas_faltando:
         raise ValueError(f"Colunas obrigatorias faltando: {', '.join(colunas_faltando)}")
+
+    # 2a. GUARDA: linha sem Tipo quase sempre é linha quebrada que sobrou —
+    # ela fica fora das contas, então o upload avisa em vez de perder calado.
+    sem_tipo = df.filter(
+        pl.col(VENDAS_COL_TIPO).is_null() | (pl.col(VENDAS_COL_TIPO).cast(pl.Utf8) == "")
+    ).height
+    if sem_tipo:
+        avisos.append(
+            f"ALERTA: {sem_tipo} linha(s) sem Tipo (Venda/Brinde/Doação) ficaram fora das contas "
+            f"— confira se o arquivo veio com linhas quebradas"
+        )
 
     # 2b. NORMALIZE SETOR WHITESPACE
     # O mesmo setor às vezes vem grafado de formas diferentes (espaço no fim,
