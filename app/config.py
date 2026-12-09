@@ -108,9 +108,10 @@ _DEFAULT_SLACK_USER_MAP = {
     "GESSICA": "U09G04R3CNP",    # ex-VIPs Penedo (até o ciclo 17)
     "EMANOELLE VIEIRA": "U08NTGXEK26",  # VIPs Penedo / Supervisora de Relacionamento Penedo (desde 09/12/2026)
     "GESSYCA": "U08JJH9BWP5",    # Berçário Franquia — NÃO é a GESSICA acima
-    "ANALUIZA": "U08ERHMN6F9",   # Platina / Penedo (ciclo 10)
+    "ANALUIZA": "U08ERHMN6F9",   # Platina / Penedo (ciclo 10); cobre Prata 1 / Palmeira nas férias da Edna (09/12/2026)
     "RODRIGO": "U0922F5KB7U",    # Bronze 5 / Coruripe / Junqueiro (ex-Teotônio, ciclo 14)
-    "MARILIA": "U0AKMRS669L",    # Bronze 2 / Todas as Cidades 13706 (ciclo 14)
+    "MARILIA": "U0AKMRS669L",    # Prata 2 / Major... 13706 (desde 09/12/2026; antes Bronze 2)
+    "VALESCA": "U087M7GCNMC",    # Bronze 2 / Todas as Cidades 13706 (desde 09/12/2026)
 }
 
 _raw_map = os.getenv("SLACK_USER_MAP", "{}")
