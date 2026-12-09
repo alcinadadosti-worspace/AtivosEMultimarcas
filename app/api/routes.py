@@ -19,7 +19,7 @@ import polars as pl
 from openpyxl import Workbook, load_workbook
 
 from app.api.dependencies import get_db
-from app.config import DATA_DIR, GEO_PARQUET_PATH, GEO_STATS_PATH, MARCAS_GRUPO, MOTIVO_MATCH_EXATO, VENDAS_COL_SETOR, VENDAS_COL_GERENCIA, VENDAS_COL_DATA_ISO
+from app.config import DATA_DIR, GEO_PARQUET_PATH, GEO_STATS_PATH, MARCAS_GRUPO, MOTIVO_MATCH_EXATO, VENDAS_COL_SETOR, VENDAS_COL_GERENCIA, VENDAS_COL_DATA_ISO, UNIDADES_POR_SETOR
 from app.utils.normalizers import normalizar_sku
 from app.api.schemas import (
     UploadResponse,
@@ -1223,6 +1223,39 @@ def _metricas_do_dia(
     return out
 
 
+def _metricas_por_unidade(
+    df_clientes: pl.DataFrame,
+    setor: str,
+    metas_planilha: List[Dict[str, Any]],
+) -> Optional[List[Dict[str, Any]]]:
+    """Ativos / receita / RPA de cada unidade de um setor unificado
+    (UNIDADES_POR_SETOR), com a meta da unidade no metas.xlsx.
+
+    A unidade sai do código no início da coluna Gerencia. None se o setor não
+    tem unidades ou a planilha não traz a coluna Gerencia.
+    """
+    unidades = UNIDADES_POR_SETOR.get(setor)
+    if not unidades or df_clientes is None or VENDAS_COL_GERENCIA not in df_clientes.columns:
+        return None
+    df_s = df_clientes.filter(pl.col(VENDAS_COL_SETOR) == setor)
+    gerencia = pl.col(VENDAS_COL_GERENCIA).cast(pl.Utf8).fill_null("").str.strip_chars()
+    out = []
+    for u in unidades:
+        met = calcular_metricas_por_setor(df_s.filter(gerencia.str.starts_with(u["gerencia"])))
+        real = met[0] if met else {"clientes_ativos": 0, "receita": 0.0, "rpa": 0.0}
+        meta = encontrar_meta_setor(u["setor_meta"], metas_planilha)
+        out.append({
+            "nome": u["nome"],
+            "gerencia": u["gerencia"],
+            "clientes_ativos": real["clientes_ativos"],
+            "receita": real["receita"],
+            "rpa": real["rpa"],
+            "meta_ativo": meta["ativo"] if meta else None,
+            "meta_rpa": meta["rpa"] if meta else None,
+        })
+    return out
+
+
 def _montar_metas_por_setor(
     session_data: dict,
     ciclos_list: Optional[List[str]],
@@ -1296,6 +1329,11 @@ def _montar_metas_por_setor(
         else:
             m["supervisora"] = ""
             m["meta_planilha"] = None
+
+        # Setor unificado com meta por unidade (Berçário Franquia): o card do
+        # Slack mostra cada unidade contra a sua meta.
+        if m["setor"] in UNIDADES_POR_SETOR:
+            m["unidades"] = _metricas_por_unidade(df_clientes_f, m["setor"], metas_planilha)
 
     # Recorte do dia (meta diária): métricas só das vendas captadas no último
     # dia da planilha que não passe de `dia`. None por setor se não houver.
@@ -3142,6 +3180,15 @@ async def slack_enviar_meta(request: Request, session: tuple = Depends(get_user_
                     "não é o acumulado do ciclo, a meta do ciclo sairia distorcida. "
                     "Use a meta diária ou suba a planilha acumulada."
                 ))
+
+    # Quebra por unidade (Berçário Franquia): a tela já manda em "unidades";
+    # se vier sem (aba aberta antes do deploy), calcula pela planilha da sessão.
+    if setor in UNIDADES_POR_SETOR and not dados.get("unidades"):
+        df_clientes = session_data.get("df_clientes")
+        if df_clientes is not None:
+            ciclo_env = str(body.get("ciclo") or "").strip()
+            df_c = aplicar_filtros(df_clientes, ciclos=[ciclo_env] if ciclo_env else None)
+            dados["unidades"] = _metricas_por_unidade(df_c, setor, ler_planilha_metas())
 
     result = enviar_meta_slack(supervisora=supervisora, setor=setor, dados=dados, modo=modo, posicao=posicao)
     if result["ok"]:

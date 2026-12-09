@@ -787,6 +787,8 @@ function metaSetor() {
                 // recorte do dia + datas da planilha — só o envio diário usa
                 hoje:                 s.hoje || null,
                 planilha:             this.periodo || null,
+                // ativos/RPA por unidade — só setores unificados (Berçário Franquia)
+                unidades:             s.unidades || null,
             };
             return {
                 supervisora: s.supervisora || '',

@@ -73,6 +73,22 @@ SETORES_CANONICOS = {
 # Setores com destaque visual na aba de metas (nome já canônico, maiúsculas).
 SETORES_DESTAQUE = ["BERÇÁRIO FRANQUIA"]
 
+# Setores unificados (SETORES_CANONICOS) que têm meta própria por unidade.
+# O card do Slack traz o total e, na mesma mensagem, cada unidade contra a sua
+# meta. "gerencia" = código no início da coluna Gerencia da planilha de vendas
+# (ex.: "13706 - ACQUA ..."); "setor_meta" = linha da unidade no metas.xlsx.
+UNIDADES_POR_SETOR = {
+    "BERÇÁRIO FRANQUIA": [
+        {"nome": "Palmeira", "gerencia": "13706", "setor_meta": "BERÇÁRIO PALMEIRA 13706"},
+        {"nome": "Penedo",   "gerencia": "13707", "setor_meta": "BERÇÁRIO PENEDO 13707"},
+    ],
+}
+
+# Setores cujo card do Slack (ciclo e diário) traz SÓ Clientes Ativos e RPA —
+# pedido da gerência para o Berçário em 09/12/2026. Os demais indicadores
+# continuam na tela; só não vão para a mensagem.
+SLACK_SO_ATIVOS_RPA = {"BERÇÁRIO FRANQUIA"}
+
 # =============================================================================
 # SLACK
 # =============================================================================
@@ -89,7 +105,8 @@ SLACK_DEFAULT_USER_ID = os.getenv("SLACK_DEFAULT_USER_ID", "U0895CZ8HU7")
 # var (ex.: ambiente local). O SLACK_USER_MAP do ambiente (Render) é mesclado
 # POR CIMA e sobrescreve estas entradas.
 _DEFAULT_SLACK_USER_MAP = {
-    "GESSICA": "U09G04R3CNP",
+    "GESSICA": "U09G04R3CNP",    # ex-VIPs Penedo (até o ciclo 17)
+    "EMANOELLE VIEIRA": "U08NTGXEK26",  # VIPs Penedo / Supervisora de Relacionamento Penedo (desde 09/12/2026)
     "GESSYCA": "U08JJH9BWP5",    # Berçário Franquia — NÃO é a GESSICA acima
     "ANALUIZA": "U08ERHMN6F9",   # Platina / Penedo (ciclo 10)
     "RODRIGO": "U0922F5KB7U",    # Bronze 5 / Coruripe / Junqueiro (ex-Teotônio, ciclo 14)

@@ -6,7 +6,7 @@ Sends sector goal results as formatted Block Kit messages via Slack DM.
 from datetime import date
 from typing import Optional
 
-from app.config import SLACK_BOT_TOKEN, SLACK_USER_MAP, SLACK_DEFAULT_USER_ID
+from app.config import SLACK_BOT_TOKEN, SLACK_USER_MAP, SLACK_DEFAULT_USER_ID, SLACK_SO_ATIVOS_RPA
 from app.services.calendario_ciclos import hoje_brasil
 from app.services.metas import acumulado_valido, calcular_meta_diaria, calcular_meta_do_dia
 
@@ -107,6 +107,78 @@ def _status_geral(dados: dict) -> str:
     return "longe"
 
 
+# ---------------------------------------------------------------------------
+# Setores com card só de Clientes Ativos + RPA e quebra por unidade
+# (Berçário Franquia — config.SLACK_SO_ATIVOS_RPA / UNIDADES_POR_SETOR)
+# ---------------------------------------------------------------------------
+
+_METAS_FORA_DO_CARD = (
+    "meta_receita", "meta_multimarca", "meta_cabelos", "meta_make",
+    "meta_multimarca_qtd", "meta_cabelos_qtd", "meta_make_qtd",
+)
+
+
+def _so_ativos_rpa(setor: str) -> bool:
+    """True se o card do setor leva só Ativos e RPA. Compara por conteúdo para
+    aceitar prefixos como "[TESTE] " do script de teste."""
+    nome = (setor or "").upper()
+    return any(s in nome for s in SLACK_SO_ATIVOS_RPA)
+
+
+def _restringir_ativos_rpa(dados: dict) -> dict:
+    """Cópia de `dados` sem as metas que não vão para o card (vira "sem meta",
+    então ficam fora das linhas, do status e do ritmo diário)."""
+    return {**dados, **{k: None for k in _METAS_FORA_DO_CARD}}
+
+
+def _pct_txt(parte, total) -> str:
+    try:
+        return f"{float(parte) / float(total) * 100:.0f}%" if float(total) > 0 else "—"
+    except Exception:
+        return "—"
+
+
+def _blocos_unidades(unidades: Optional[list]) -> list:
+    """Ativos e RPA de cada unidade contra a própria meta, quanto cada uma pesa
+    no total e uma nota explicando como o total é formado."""
+    if not unidades:
+        return []
+    real_total = sum(int(u.get("clientes_ativos") or 0) for u in unidades)
+    metas_atv = [int(u.get("meta_ativo") or 0) for u in unidades]
+    meta_total = sum(metas_atv)
+
+    linhas = ["*🏠 Por unidade*  _cada unidade comparada com a sua própria meta_"]
+    for u in unidades:
+        atv, m_atv = int(u.get("clientes_ativos") or 0), u.get("meta_ativo")
+        rpa, m_rpa = u.get("rpa") or 0, u.get("meta_rpa")
+        linhas.append("")
+        linhas.append(f"*{u['nome']} ({u['gerencia']})*")
+        linhas.append(_linha_metrica("Clientes Ativos", str(atv), str(int(m_atv)) if m_atv else "—",
+                                     _pct_atingimento(atv, m_atv)))
+        linhas.append(_linha_metrica("RPA", _fmt_currency(rpa), _fmt_currency(m_rpa) if m_rpa else "—",
+                                     _pct_atingimento(rpa, m_rpa)))
+        peso = f"↳ tem {atv} dos {real_total} ativos do total (*{_pct_txt(atv, real_total)}*)"
+        if m_atv and meta_total:
+            peso += f" · na meta, responde por {_pct_txt(m_atv, meta_total)} ({int(m_atv)} de {meta_total})"
+        linhas.append(peso)
+
+    soma = " + ".join(str(m) for m in metas_atv)
+    nota = (
+        f"ℹ️ Como ler: a meta total de ativos é a soma das unidades ({soma} = {meta_total}). "
+        "O RPA total é a receita de todas as unidades ÷ os ativos de todas — por isso não é "
+        "a média simples dos RPAs das unidades."
+    )
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(linhas)}},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": nota}]},
+    ]
+
+
+def _titulo_total(unidades: Optional[list]) -> str:
+    nomes = " + ".join(u["nome"] for u in unidades or [])
+    return f"*📊 Total ({nomes})*" if nomes else "*📊 Total*"
+
+
 def build_blocks(supervisora: str, setor: str, dados: dict) -> list:
     """
     Build Slack Block Kit blocks for a sector goal card.
@@ -114,7 +186,16 @@ def build_blocks(supervisora: str, setor: str, dados: dict) -> list:
     dados keys: receita, meta_receita, clientes_ativos, meta_ativo,
                 rpa, meta_rpa, multimarca, meta_multimarca,
                 cabelos, meta_cabelos, make, meta_make
+                unidades (opcional): lista de {nome, gerencia, clientes_ativos,
+                rpa, meta_ativo, meta_rpa} — setores unificados
+
+    Setores de SLACK_SO_ATIVOS_RPA saem só com Clientes Ativos e RPA, o total
+    primeiro e depois a quebra por unidade.
     """
+    so_ativos_rpa = _so_ativos_rpa(setor)
+    if so_ativos_rpa:
+        dados = _restringir_ativos_rpa(dados)
+
     r_rec   = dados.get("receita", 0)
     m_rec   = dados.get("meta_receita")
     r_atv   = dados.get("clientes_ativos", 0)
@@ -139,6 +220,11 @@ def build_blocks(supervisora: str, setor: str, dados: dict) -> list:
         _linha_metrica("IAF Cabelo %",     _fmt_pct(r_cab),      _fmt_pct(m_cab) if m_cab else "—",      pct(r_cab, m_cab)),
         _linha_metrica("IAF Make %",       _fmt_pct(r_mak),      _fmt_pct(m_mak) if m_mak else "—",      pct(r_mak, m_mak)),
     ]
+    unidades = dados.get("unidades")
+    if so_ativos_rpa:
+        linhas = linhas[1:3]   # Clientes Ativos e RPA
+        if unidades:
+            linhas.insert(0, _titulo_total(unidades))
 
     # Data de Brasília: o Render roda em UTC e date.today() vira "amanhã" após as 21h.
     hoje = hoje_brasil().strftime("%d/%m/%Y")
@@ -167,6 +253,11 @@ def build_blocks(supervisora: str, setor: str, dados: dict) -> list:
             "type": "section",
             "text": {"type": "mrkdwn", "text": "\n".join(linhas)},
         },
+    ]
+    if so_ativos_rpa and unidades:
+        blocks.append({"type": "divider"})
+        blocks.extend(_blocos_unidades(unidades))
+    blocks += [
         {"type": "divider"},
         {
             "type": "context",
@@ -246,7 +337,13 @@ def build_blocks_diario(supervisora: str, setor: str, dados: dict, posicao: dict
     📈 Acumulado no ciclo — realizado vs meta + ritmo/quanto precisa por dia.
        Só se a planilha cobre o ciclo desde o início (`dados["planilha"]`,
        ver metas.acumulado_valido); planilha só do dia mostra apenas o Hoje.
+
+    Setores de SLACK_SO_ATIVOS_RPA saem sem Receita; no acumulado ganham a
+    linha de RPA (média, sem ritmo diário) e a quebra por unidade.
     """
+    so_ativos_rpa = _so_ativos_rpa(setor)
+    if so_ativos_rpa:
+        dados = _restringir_ativos_rpa(dados)
     diario = calcular_meta_diaria(dados, posicao)
     do_dia = calcular_meta_do_dia(dados, posicao)
     planilha = dados.get("planilha") or {}
@@ -309,7 +406,17 @@ def build_blocks_diario(supervisora: str, setor: str, dados: dict, posicao: dict
                 linhas.append(_detalhe_ritmo(it, restantes))
         else:
             linhas.append("_Nenhuma meta de Receita ou Clientes Ativos cadastrada para este setor._")
+        if so_ativos_rpa and dados.get("meta_rpa"):
+            r_rpa, m_rpa = dados.get("rpa", 0), dados.get("meta_rpa")
+            linhas.append(_linha_metrica("RPA", _fmt_currency(r_rpa), _fmt_currency(m_rpa),
+                                         _pct_atingimento(r_rpa, m_rpa)))
+        unidades = dados.get("unidades") if so_ativos_rpa else None
+        if unidades:
+            linhas.insert(1, _titulo_total(unidades))
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(linhas)}})
+        if unidades:
+            blocks.append({"type": "divider"})
+            blocks.extend(_blocos_unidades(unidades))
     else:
         blocks.append({"type": "divider"})
         blocks.append({

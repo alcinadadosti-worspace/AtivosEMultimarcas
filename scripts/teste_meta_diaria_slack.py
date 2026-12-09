@@ -15,6 +15,7 @@ Opções:
     --arquivo caminho.xlsx planilha de vendas (padrão: ConsultaRankingVendas mais recente da raiz)
     --destino U0895CZ8HU7  Slack ID de destino
     --comparar             manda também o card de meta do ciclo do 1º setor (padrão: só meta diária)
+    --modo ciclo           só o card da meta do ciclo (diario = padrão; ambos = os dois por setor)
 """
 import argparse
 import os
@@ -81,6 +82,7 @@ def _payload(m: dict, periodo: dict) -> dict:
         "clientes_multimarcas": m["clientes_multimarcas"], "meta_multimarca_qtd": mp["clientes_multimarcas"],
         "clientes_cabelos": m["clientes_cabelos"], "meta_cabelos_qtd": mp["clientes_cabelos"],
         "clientes_make": m["clientes_make"], "meta_make_qtd": mp["clientes_make"],
+        "unidades": m.get("unidades"),
     }
 
 
@@ -106,6 +108,7 @@ def main() -> int:
     ap.add_argument("--destino", default="U0895CZ8HU7")
     ap.add_argument("--comparar", action="store_true",
                     help="manda também o card de meta do ciclo do 1º setor, para comparar")
+    ap.add_argument("--modo", choices=["diario", "ciclo", "ambos"], default="diario")
     args = ap.parse_args()
 
     arquivo = Path(args.arquivo) if args.arquivo else _planilha_mais_recente()
@@ -135,8 +138,13 @@ def main() -> int:
     mensagens = []
     for i, m in enumerate(escolhidos):
         dados = _payload(m, periodo)
-        mensagens.append((f"[TESTE] Meta Diária — {m['setor']}",
-                          build_blocks_diario(m["supervisora"], f"[TESTE] {m['setor']}", dados, pos)))
+        if args.modo in ("diario", "ambos"):
+            mensagens.append((f"[TESTE] Meta Diária — {m['setor']}",
+                              build_blocks_diario(m["supervisora"], f"[TESTE] {m['setor']}", dados, pos)))
+        if args.modo in ("ciclo", "ambos"):
+            mensagens.append((f"[TESTE] Meta do Ciclo — {m['setor']}",
+                              build_blocks(m["supervisora"], f"[TESTE] {m['setor']}", dados)))
+            continue
         # com --comparar, o primeiro setor vai também no formato do ciclo — só quando
         # a planilha é o acumulado do ciclo (com planilha só-do-dia esse card distorce)
         if i == 0 and args.comparar and periodo.get("acumulado_valido", True):
